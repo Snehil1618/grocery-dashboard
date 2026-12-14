@@ -485,13 +485,16 @@ def _secret(section: str, key: str, default=None):
 USERS_TABLE = "dashboard_users"
 
 
+def _safe_err(exc: Exception) -> str:
+    """Format an exception without exposing API keys or JWTs on a public app."""
+    msg = f"{type(exc).__name__}: {exc}"
+    return re.sub(r"(?:eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_.-]+|sb_(?:publishable|secret)_[A-Za-z0-9_-]+)", "[redacted]", msg)
+
+
 @st.cache_data(ttl=300, show_spinner=False)
-def load_users() -> tuple[pd.DataFrame, bool]:
+def load_users() -> pd.DataFrame:
     cols = ["id", "display_name", "access_code", "telegram_user_id", "is_admin"]
-    try:
-        rows = _fetch_all(USERS_TABLE, "*")
-    except Exception:
-        return pd.DataFrame(columns=cols), False
+    rows = _fetch_all(USERS_TABLE, "*")
     users = pd.DataFrame(rows)
     for c in cols:
         if c not in users.columns:
@@ -499,7 +502,7 @@ def load_users() -> tuple[pd.DataFrame, bool]:
     users["telegram_user_id"] = pd.to_numeric(users["telegram_user_id"], errors="coerce")
     users["is_admin"] = users["is_admin"].fillna(False).astype(bool)
     users["access_code"] = users["access_code"].astype(str)
-    return users[cols], True
+    return users[cols]
 
 
 def app_url() -> str:
@@ -1111,9 +1114,14 @@ def main() -> None:
     inject_css()
 
     # 1. Who is this? (personal link ?u=<code>)
-    users, users_table = load_users()
-    if not users_table:
-        st.error("Setup isn't finished: the dashboard_users table is missing in Supabase.")
+    try:
+        users = load_users()
+    except Exception as exc:
+        err = _safe_err(exc)
+        if "PGRST205" in err or "42P01" in err or "Could not find the table" in err:
+            st.error(f"Setup isn't finished: the dashboard_users table is missing in Supabase. ({err})")
+        else:
+            st.error(f"Couldn't connect to Supabase (`dashboard_users`): {err}")
         st.stop()
     profile = current_profile(users)
     if profile is None or profile.get("invalid"):
